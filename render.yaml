@@ -1,0 +1,24 @@
+# Render blueprint. `render.com` reads this to provision the service.
+#
+# The disk keeps the SQLite file across deploys; without it every deploy would
+# start from the seeded sample data again.
+services:
+  - type: web
+    name: smart-roster
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: roster-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DATABASE_URL
+        value: file:/data/roster.db
+      - key: AUTO_SEED_IF_EMPTY
+        value: "true"
+      - key: OPS_ACTOR_NAME
+        value: ops.manager
+      - key: PORT
+        value: "3000"

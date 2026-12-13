@@ -1,0 +1,109 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens.
+ *
+ * One scale for colour, one for space, one for type. The palette is a cool
+ * neutral grey with a single blue accent, because this is a tool somebody
+ * stares at for an hour while fixing next month's cover - saturated colour is
+ * reserved for status, where it carries meaning. Status colours are chosen to
+ * stay distinguishable for the most common forms of colour blindness and are
+ * never the only signal: every status also carries a label or a glyph.
+ */
+@theme {
+  --color-canvas: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-surface-2: #fbfbfd;
+  --color-border: #e3e6eb;
+  --color-border-strong: #cdd2da;
+
+  --color-ink: #11161d;
+  --color-ink-2: #3f4854;
+  --color-ink-3: #6b7482;
+  --color-ink-4: #949cab;
+
+  --color-accent: #2d5bd7;
+  --color-accent-hover: #2449ad;
+  --color-accent-soft: #eaf0fe;
+  --color-accent-border: #c3d3f8;
+
+  --color-good: #136f49;
+  --color-good-soft: #e5f4ec;
+  --color-good-border: #b3dfc8;
+
+  --color-warn: #8a5300;
+  --color-warn-soft: #fdf1df;
+  --color-warn-border: #f0d4a6;
+
+  --color-bad: #a4232b;
+  --color-bad-soft: #fdeceb;
+  --color-bad-border: #f3c4c2;
+
+  --color-info: #2c5f84;
+  --color-info-soft: #e9f2f8;
+  --color-info-border: #bdd7e6;
+
+  --color-closed: #eef0f3;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 7px;
+  --radius-lg: 11px;
+}
+
+* {
+  border-color: var(--color-border);
+}
+
+html,
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* Tabular figures everywhere numbers are compared down a column. */
+.nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Visible focus for keyboard users, on every interactive element. */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-border-strong);
+  border: 3px solid var(--color-canvas);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-ink-4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

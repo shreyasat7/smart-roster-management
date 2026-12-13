@@ -1,0 +1,507 @@
+// ---------------------------------------------------------------------------
+// Smart Roster Management System - data model
+//
+// Design notes
+//  * All *calendar* dates are stored as ISO `YYYY-MM-DD` strings, never as
+//    DateTime. A roster day is a civil-calendar concept with no time zone;
+//    storing it as a timestamp is the single most common source of off-by-one
+//    bugs in scheduling systems. Lexicographic ordering of ISO dates is also
+//    chronological, so indexes and range queries still work.
+//    Audit/bookkeeping instants (createdAt, publishedAt) remain DateTime.
+//  * `dayOfWeek` is 0=Sunday .. 6=Saturday throughout.
+//  * Eligibility is modelled on the BrandProcess join, NOT on the Brand.
+//    Assigning an employee to a brand therefore never implies that they may
+//    run every process for that brand - that must be configured explicitly.
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// --------------------------- Organisation ---------------------------------
+
+model Pod {
+  id          String  @id @default(cuid())
+  code        String  @unique
+  name        String
+  description String?
+  podLeadId   String? @unique
+
+  podLead   Employee?  @relation("PodLead", fields: [podLeadId], references: [id])
+  employees Employee[] @relation("PodMembers")
+  brands    Brand[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Employee {
+  id      String @id @default(cuid())
+  empCode String @unique
+  name    String
+  email   String @unique
+  podId   String
+
+  /// AGENT | POD_LEAD | OPS_MANAGER
+  role     String @default("AGENT")
+  /// ACTIVE | INACTIVE
+  status   String @default("ACTIVE")
+  joinDate String
+
+  // --- capacity & statutory rules (hard constraints) ---
+  /// Max distinct brand-processes the employee may cover on a single day.
+  maxDailyAssignments    Int @default(3)
+  /// Max consecutive working days before a break is required (soft by default).
+  maxConsecutiveWorkDays Int @default(6)
+  /// Minimum number of off days the employee must receive per calendar week.
+  weeklyOffQuota         Int @default(1)
+
+  // --- preferences (soft constraints) ---
+  /// Comma separated dayOfWeek values, e.g. "0,6". Preference only.
+  preferredWeeklyOffs String  @default("0")
+  preferredShiftId    String?
+  /// Soft preference to avoid Saturday/Sunday work.
+  avoidWeekendWork    Boolean @default(false)
+  notes               String?
+
+  pod              Pod                     @relation("PodMembers", fields: [podId], references: [id])
+  leadsPod         Pod?                    @relation("PodLead")
+  preferredShift   Shift?                  @relation(fields: [preferredShiftId], references: [id])
+  skills           EmployeeSkill[]
+  assignments      Assignment[]
+  weeklyOffRules   WeeklyOffRule[]
+  leaveRequests    LeaveRequest[]
+  compOffs         CompOff[]
+  availability     AvailabilityException[]
+  rosterDays       RosterDay[]
+  validationIssues ValidationIssue[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([podId])
+  @@index([status])
+}
+
+// --------------------------- Clients & work --------------------------------
+
+model Brand {
+  id          String  @id @default(cuid())
+  code        String  @unique
+  name        String
+  podId       String
+  /// ENTERPRISE | GROWTH | STARTER - used for prioritisation when scarce.
+  tier        String  @default("GROWTH")
+  /// ACTIVE | PAUSED
+  status      String  @default("ACTIVE")
+  description String?
+
+  pod            Pod            @relation(fields: [podId], references: [id])
+  brandProcesses BrandProcess[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([podId])
+}
+
+model Process {
+  id                     String  @id @default(cuid())
+  code                   String  @unique
+  name                   String
+  description            String?
+  /// When true, an agent running this process cannot simultaneously run
+  /// another dedicated process whose shift window overlaps.
+  requiresDedicatedAgent Boolean @default(false)
+
+  brandProcesses BrandProcess[]
+  skills         EmployeeSkill[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// The operational unit of work: "process P, run for brand B".
+/// Operating calendar and coverage requirements live here, because the same
+/// process can run on a different calendar for a different brand.
+model BrandProcess {
+  id        String @id @default(cuid())
+  brandId   String
+  processId String
+  shiftId   String
+
+  /// ALL_DAYS_365 | ALL_DAYS_EXCEPT_PUBLIC_HOLIDAYS |
+  /// SUNDAY_AND_PUBLIC_HOLIDAYS_OFF | WEEKDAYS_ONLY | CUSTOM
+  calendarType        String @default("ALL_DAYS_EXCEPT_PUBLIC_HOLIDAYS")
+  /// Comma separated dayOfWeek values; only read when calendarType = CUSTOM.
+  customOperatingDays String @default("1,2,3,4,5")
+
+  /// Baseline minimum number of employees required on each operating day.
+  minStaffPerDay  Int  @default(1)
+  /// Optional distinct weekend minimum; null => same as minStaffPerDay.
+  minStaffWeekend Int?
+
+  /// Overrides Process.requiresDedicatedAgent when set.
+  requiresDedicatedAgent Boolean?
+  active                 Boolean  @default(true)
+  notes                  String?
+
+  brand             Brand              @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  process           Process            @relation(fields: [processId], references: [id], onDelete: Cascade)
+  shift             Shift              @relation(fields: [shiftId], references: [id])
+  assignments       Assignment[]
+  coverageOverrides CoverageOverride[]
+  rosterAssignments RosterAssignment[]
+  validationIssues  ValidationIssue[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([brandId, processId])
+  @@index([brandId])
+  @@index([processId])
+}
+
+/// Per-weekday or per-date override of the minimum staffing requirement.
+model CoverageOverride {
+  id             String  @id @default(cuid())
+  brandProcessId String
+  /// Either dayOfWeek (recurring) or date (one-off) must be set.
+  dayOfWeek      Int?
+  date           String?
+  minStaff       Int
+  note           String?
+
+  brandProcess BrandProcess @relation(fields: [brandProcessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([brandProcessId])
+}
+
+model Shift {
+  id              String  @id @default(cuid())
+  code            String  @unique
+  name            String
+  /// Minutes from midnight, local operational time.
+  startMinute     Int
+  endMinute       Int
+  crossesMidnight Boolean @default(false)
+
+  brandProcesses BrandProcess[]
+  rosterDays     RosterDay[]
+  preferredBy    Employee[]
+
+  createdAt DateTime @default(now())
+}
+
+/// Generic capability: "this employee can run this process (anywhere)".
+/// Used for backup recommendations, NOT for primary eligibility.
+model EmployeeSkill {
+  id         String @id @default(cuid())
+  employeeId String
+  processId  String
+  /// 1 = trained, 2 = proficient, 3 = expert
+  level      Int    @default(2)
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  process  Process  @relation(fields: [processId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, processId])
+  @@index([processId])
+}
+
+/// Primary eligibility: "this employee is rostered to run this brand-process".
+model Assignment {
+  id             String  @id @default(cuid())
+  employeeId     String
+  brandProcessId String
+  isPrimary      Boolean @default(true)
+  effectiveFrom  String
+  effectiveTo    String?
+
+  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  brandProcess BrandProcess @relation(fields: [brandProcessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([employeeId, brandProcessId])
+  @@index([brandProcessId])
+}
+
+// --------------------------- Availability ----------------------------------
+
+model WeeklyOffRule {
+  id         String @id @default(cuid())
+  employeeId String
+  dayOfWeek  Int
+  /// FIXED  = contractual, the engine may not move it (hard)
+  /// PREFERRED = the engine may move it when coverage demands (soft)
+  kind       String @default("PREFERRED")
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, dayOfWeek])
+  @@index([employeeId])
+}
+
+model PublicHoliday {
+  id         String  @id @default(cuid())
+  date       String  @unique
+  name       String
+  /// Optional/restricted holiday - does not close a calendar by itself.
+  isOptional Boolean @default(false)
+  region     String  @default("IN")
+
+  createdAt DateTime @default(now())
+}
+
+model LeaveRequest {
+  id         String  @id @default(cuid())
+  employeeId String
+  startDate  String
+  endDate    String
+  /// PLANNED | SICK | COMP_OFF | UNPAID | EMERGENCY
+  type       String  @default("PLANNED")
+  /// PENDING | APPROVED | REJECTED | CANCELLED
+  status     String  @default("PENDING")
+  reason     String?
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([employeeId])
+  @@index([status])
+}
+
+model CompOff {
+  id         String  @id @default(cuid())
+  employeeId String
+  earnedOn   String
+  expiresOn  String
+  consumedOn String?
+  /// AVAILABLE | CONSUMED | EXPIRED
+  status     String  @default("AVAILABLE")
+  reason     String?
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId])
+}
+
+/// One-off availability overrides, including what the What-If simulator writes
+/// when a scenario is committed.
+model AvailabilityException {
+  id         String  @id @default(cuid())
+  employeeId String
+  date       String
+  /// UNAVAILABLE | AVAILABLE_OVERRIDE
+  status     String
+  reason     String?
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([employeeId, date, status])
+  @@index([employeeId])
+}
+
+// --------------------------- Rosters ---------------------------------------
+
+model Roster {
+  id             String  @id @default(cuid())
+  /// YYYY-MM
+  month          String
+  name           String
+  /// DRAFT | VALIDATED | PUBLISHED | ARCHIVED
+  status         String  @default("DRAFT")
+  version        Int     @default(1)
+  /// Set when this roster is a revision of a published one.
+  parentRosterId String?
+
+  /// False when the engine could not satisfy every hard constraint.
+  feasible          Boolean @default(true)
+  /// JSON: engine statistics, soft-constraint scores, decision counts.
+  statsJson         String  @default("{}")
+  /// JSON: ordered, human readable decision log from the engine.
+  decisionLogJson   String  @default("[]")
+  /// JSON: structured infeasibility report when feasible = false.
+  infeasibilityJson String  @default("[]")
+  /// JSON snapshot of the engine configuration used for this run.
+  configJson        String  @default("{}")
+
+  createdBy   String    @default("ops.manager")
+  publishedAt DateTime?
+  publishedBy String?
+  notes       String?
+
+  parent         Roster?         @relation("RosterRevisions", fields: [parentRosterId], references: [id])
+  revisions      Roster[]        @relation("RosterRevisions")
+  days           RosterDay[]
+  validationRuns ValidationRun[]
+  scenarios      Scenario[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([month])
+  @@index([status])
+}
+
+/// Exactly one row per (roster, employee, date). Carries the day's disposition
+/// and the shift. Work assignments hang off it, so an employee can legitimately
+/// cover several brand-processes in one day (the single-resource-brand case)
+/// while still being a single, indivisible person for double-booking checks.
+model RosterDay {
+  id               String  @id @default(cuid())
+  rosterId         String
+  employeeId       String
+  date             String
+  /// WORK | WEEKLY_OFF | PUBLIC_HOLIDAY | LEAVE | COMP_OFF | UNAVAILABLE
+  dayType          String
+  shiftId          String?
+  isManualOverride Boolean @default(false)
+  note             String?
+
+  roster      Roster             @relation(fields: [rosterId], references: [id], onDelete: Cascade)
+  employee    Employee           @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  shift       Shift?             @relation(fields: [shiftId], references: [id])
+  assignments RosterAssignment[]
+
+  @@unique([rosterId, employeeId, date])
+  @@index([rosterId, date])
+  @@index([employeeId])
+}
+
+model RosterAssignment {
+  id               String  @id @default(cuid())
+  rosterDayId      String
+  brandProcessId   String
+  /// True when the employee is covering outside their standing assignment
+  /// (skill-pool backfill). Surfaced to the manager as a deviation.
+  isBackfill       Boolean @default(false)
+  isManualOverride Boolean @default(false)
+
+  rosterDay    RosterDay    @relation(fields: [rosterDayId], references: [id], onDelete: Cascade)
+  brandProcess BrandProcess @relation(fields: [brandProcessId], references: [id], onDelete: Cascade)
+
+  @@unique([rosterDayId, brandProcessId])
+  @@index([brandProcessId])
+}
+
+// --------------------------- Validation ------------------------------------
+
+/// Produced by the validation layer, which is deliberately independent of the
+/// generation layer. A roster may only be published when its most recent run
+/// has zero HARD issues.
+model ValidationRun {
+  id          String  @id @default(cuid())
+  rosterId    String
+  isValid     Boolean
+  hardCount   Int     @default(0)
+  softCount   Int     @default(0)
+  infoCount   Int     @default(0)
+  /// JSON aggregate: per-code counts, coverage %, fairness snapshot.
+  summaryJson String  @default("{}")
+  triggeredBy String  @default("system")
+
+  roster Roster            @relation(fields: [rosterId], references: [id], onDelete: Cascade)
+  issues ValidationIssue[]
+
+  createdAt DateTime @default(now())
+
+  @@index([rosterId])
+}
+
+model ValidationIssue {
+  id              String  @id @default(cuid())
+  validationRunId String
+  /// HARD | SOFT | INFO
+  severity        String
+  /// Stable machine code, e.g. H06_COVERAGE_SHORTFALL
+  code            String
+  title           String
+  /// Plain-English explanation for an operations manager.
+  explanation     String
+  /// Concrete, actionable next step.
+  recommendation  String?
+
+  date           String?
+  employeeId     String?
+  brandProcessId String?
+  /// JSON with any extra structured context (required vs available, etc).
+  contextJson    String  @default("{}")
+
+  validationRun ValidationRun @relation(fields: [validationRunId], references: [id], onDelete: Cascade)
+  employee      Employee?     @relation(fields: [employeeId], references: [id])
+  brandProcess  BrandProcess? @relation(fields: [brandProcessId], references: [id])
+
+  @@index([validationRunId])
+  @@index([severity])
+  @@index([code])
+}
+
+// --------------------------- Simulation & audit ----------------------------
+
+model Scenario {
+  id           String  @id @default(cuid())
+  name         String
+  baseRosterId String
+  /// JSON array of simulated changes (leave, unavailability, coverage edits).
+  changesJson  String  @default("[]")
+  /// JSON diff summary vs the base roster.
+  resultJson   String  @default("{}")
+  /// True once the scenario's changes were written back to real data.
+  applied      Boolean @default(false)
+  createdBy    String  @default("ops.manager")
+
+  baseRoster Roster @relation(fields: [baseRosterId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([baseRosterId])
+}
+
+model AuditLog {
+  id         String  @id @default(cuid())
+  actor      String  @default("ops.manager")
+  action     String
+  entityType String
+  entityId   String?
+  summary    String
+  beforeJson String?
+  afterJson  String?
+
+  createdAt DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+/// Single-row table holding the tunable engine configuration so that
+/// operational rules can be changed without a code change.
+model RuleConfig {
+  id                            String  @id @default("singleton")
+  weeklyOffQuotaDefault         Int     @default(1)
+  maxConsecutiveWorkDaysDefault Int     @default(6)
+  maxDailyAssignmentsDefault    Int     @default(3)
+  enforceWeeklyOffQuota         Boolean @default(true)
+  allowSkillPoolBackfill        Boolean @default(true)
+  grantIdleDaysAsOff            Boolean @default(true)
+  /// Soft-constraint weights used when scoring candidate rosters.
+  weightFairness                Int     @default(40)
+  weightPreference              Int     @default(25)
+  weightConsecutive             Int     @default(20)
+  weightWeekend                 Int     @default(15)
+
+  updatedAt DateTime @updatedAt
+}
